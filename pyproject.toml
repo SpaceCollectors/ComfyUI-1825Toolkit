@@ -1,0 +1,27 @@
+[project]
+name = "1825toolkit"
+version = "1.0.0"
+description = "A personal suite of robust ComfyUI custom nodes. Ships LocalPathLoraLoader: load a LoRA from any absolute path on disk, with paste-tolerant path cleanup, clear errors, RAM caching and optional CLIP."
+authors = [
+    { name = "dezoito" },
+]
+license = { text = "MIT" }
+readme = "README.md"
+requires-python = ">=3.9"
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+]
+# ComfyUI provides torch / comfy.* at runtime, so no extra dependencies.
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/SpaceCollectors/ComfyUI-1825Toolkit"
+"Bug Tracker" = "https://github.com/SpaceCollectors/ComfyUI-1825Toolkit/issues"
+
+# Comfy Registry metadata (https://docs.comfy.org/registry/publishing)
+[tool.comfy]
+PublisherId = "dezoito"
+DisplayName = "1825Toolkit"
+# Icon = "https://example.com/icon.png"  # optional: public URL to a square icon
