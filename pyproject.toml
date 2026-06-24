@@ -1,9 +1,9 @@
 [project]
 name = "1825toolkit"
-version = "1.0.0"
+version = "1.0.1"
 description = "A personal suite of robust ComfyUI custom nodes. Ships LocalPathLoraLoader: load a LoRA from any absolute path on disk, with paste-tolerant path cleanup, clear errors, RAM caching and optional CLIP."
 authors = [
-    { name = "dezoito" },
+    { name = "1825 Research Studio" },
 ]
 license = { text = "MIT" }
 readme = "README.md"

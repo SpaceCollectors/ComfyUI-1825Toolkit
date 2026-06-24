@@ -77,4 +77,4 @@ node needs.
 
 ## License
 
-[MIT](LICENSE) © dezoito
+[MIT](LICENSE) © 1825 Research Studio
