@@ -21,12 +21,20 @@ Behaviour highlights:
   * `clip` is optional, so UNet-only pipelines (no CLIP) are supported by
     the same node.
   * The sanitized, resolved path is returned as an output for debugging.
+  * LoRA files are read into RAM with buffered I/O (never memory-mapped), so
+    a stalled network share raises a descriptive Python error with transfer
+    stats instead of triggering an uncatchable OS page-fault crash.
 """
 
 import os
+import io
+import time
+import logging
 
 import comfy.utils
 import comfy.sd
+
+logger = logging.getLogger("1825Toolkit.LoRA")
 
 
 class LocalPathLoraLoader:
@@ -34,8 +42,9 @@ class LocalPathLoraLoader:
 
     def __init__(self):
         # Cache of the most recently loaded LoRA so repeated executions that
-        # do not change the file avoid a disk re-read.
-        #   self._cache = (resolved_path, mtime, weights_dict)
+        # do not change the file avoid a disk re-read (and, crucially, avoid
+        # re-reading from a network share on every run).
+        #   self._cache = (resolved_path, mtime, size, weights_dict)
         self._cache = None
 
     # Shown in the node's info panel and on hover in the ComfyUI frontend.
@@ -49,8 +58,10 @@ class LocalPathLoraLoader:
         "A missing file raises a clear error naming the exact path instead of "
         "silently failing.\n\n"
         "Weights are cached in RAM and only re-read when the path changes or the "
-        "file is overwritten (e.g. after retraining). CLIP is optional, so the "
-        "node also works in UNet-only pipelines."
+        "file is overwritten (e.g. after retraining). Files are read into memory "
+        "with normal buffered I/O (no memory-mapping), so a network-share stall "
+        "surfaces as a clear, catchable error instead of crashing the backend. "
+        "CLIP is optional, so the node also works in UNet-only pipelines."
     )
 
     @classmethod
@@ -180,20 +191,105 @@ class LocalPathLoraLoader:
                 mtime = ""
         return f"{clean_path}|{mtime}|{strength_model}|{strength_clip}"
 
+    # Read in 8 MB chunks so a mid-transfer failure (e.g. a network share
+    # dropping) surfaces as a catchable Python error rather than the
+    # uncatchable OS-level page fault you'd get from memory-mapping.
+    _CHUNK = 8 * 1024 * 1024
+
+    @classmethod
+    def _read_file_bytes(cls, path):
+        """Read the whole file into RAM with buffered I/O (never mmap).
+
+        Returns the raw bytes, or raises RuntimeError with a descriptive
+        message (including how far the transfer got) if the read fails.
+        """
+        size = os.path.getsize(path)
+        if size == 0:
+            raise ValueError(
+                f"[1825Toolkit] LoRA file is empty (0 bytes): {path}"
+            )
+
+        chunks = []
+        read = 0
+        start = time.time()
+        try:
+            with open(path, "rb") as handle:
+                while True:
+                    chunk = handle.read(cls._CHUNK)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    read += len(chunk)
+        except OSError as exc:
+            pct = (read / size * 100.0) if size else 0.0
+            raise RuntimeError(
+                "[1825Toolkit] LocalPathLoraLoader: I/O error while reading the "
+                f"LoRA file - got {read / 1e6:.1f} MB of {size / 1e6:.1f} MB "
+                f"({pct:.0f}%) before failing.\n"
+                f"  Path  : {path}\n"
+                f"  Error : {exc}\n"
+                "  If this file lives on a network share (UNC path / mapped "
+                "drive), the connection most likely stalled or dropped mid-read. "
+                "Copy the LoRA to a local disk, or check the network/SMB link."
+            ) from exc
+
+        data = b"".join(chunks)
+        elapsed = max(time.time() - start, 1e-6)
+        mbps = (read / 1e6) / elapsed
+        msg = (
+            f"[1825Toolkit] LoRA read OK: {read / 1e6:.1f} MB in {elapsed:.2f}s "
+            f"({mbps:.0f} MB/s) - {os.path.basename(path)}"
+        )
+        logger.info(msg)
+        print(msg)
+        return data
+
+    @staticmethod
+    def _deserialize(path, data):
+        """Turn raw file bytes into a state dict, without memory-mapping."""
+        ext = os.path.splitext(path)[1].lower()
+        try:
+            if ext == ".safetensors":
+                # safetensors.torch.load() parses an in-memory buffer (no mmap).
+                from safetensors.torch import load as safetensors_load
+                return safetensors_load(data)
+
+            import torch
+            state = torch.load(
+                io.BytesIO(data), map_location="cpu", weights_only=True
+            )
+            # Mirror load_torch_file's unwrap of checkpoint-style dicts.
+            if isinstance(state, dict) and "state_dict" in state:
+                state = state["state_dict"]
+            return state
+        except Exception as exc:
+            raise RuntimeError(
+                "[1825Toolkit] LocalPathLoraLoader: failed to parse the LoRA "
+                f"file - it may be corrupt, incomplete, or not a valid '{ext}' "
+                f"tensor file.\n  Path  : {path}\n  Error : {exc}"
+            ) from exc
+
     def _get_weights(self, clean_path):
-        """Return LoRA weights for `clean_path`, using the cache when valid."""
+        """Return LoRA weights for `clean_path`, using the cache when valid.
+
+        The cache key is (path, mtime, size); on a hit we skip disk entirely,
+        so the file is NOT re-read from a network share on repeated runs.
+        """
         try:
             mtime = os.path.getmtime(clean_path)
+            size = os.path.getsize(clean_path)
         except OSError:
-            mtime = None
+            mtime, size = None, None
 
         if self._cache is not None:
-            cached_path, cached_mtime, cached_weights = self._cache
-            if cached_path == clean_path and cached_mtime == mtime:
-                return cached_weights
+            c_path, c_mtime, c_size, c_weights = self._cache
+            if c_path == clean_path and c_mtime == mtime and c_size == size:
+                print(f"[1825Toolkit] Using cached LoRA weights: {clean_path}")
+                return c_weights
 
-        weights = comfy.utils.load_torch_file(clean_path, safe_load=True)
-        self._cache = (clean_path, mtime, weights)
+        data = self._read_file_bytes(clean_path)
+        weights = self._deserialize(clean_path, data)
+        self._cache = (clean_path, mtime, size, weights)
         return weights
 
     # ------------------------------------------------------------------ #

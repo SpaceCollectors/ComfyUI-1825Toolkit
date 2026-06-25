@@ -26,9 +26,13 @@ drive or in a shared library outside the ComfyUI tree.
 - **Clear errors, no silent failures** — a missing or mistyped path raises a
   descriptive `FileNotFoundError` naming both the raw string you pasted and the
   resolved path, instead of crashing the backend loop silently.
-- **RAM caching** — weights are cached on `(path, mtime)` and only re-read when
-  the path changes or the file is overwritten (e.g. after retraining), mirroring
-  the native ComfyUI loader.
+- **RAM caching** — weights are cached on `(path, mtime, size)` and only re-read
+  when the path changes or the file is overwritten (e.g. after retraining),
+  mirroring the native ComfyUI loader.
+- **Network-resilient reads** — the file is read into memory with normal
+  buffered I/O (never memory-mapped) and reports transfer size/speed. If a
+  network share stalls mid-read, you get a clear Python error stating how far
+  it got — instead of an uncatchable OS page-fault that hard-crashes ComfyUI.
 - **Optional CLIP** — leave the `clip` input unconnected for UNet-only
   pipelines; the CLIP patch is simply skipped.
 - **Resolved-path output** — wire it to a *Show Text* node to verify exactly
